@@ -1,0 +1,343 @@
+{
+  "name": "night-shift",
+  "description": "一个 service（payment-api）的三个实例分属两个机房。值班在 120s-360s 暂停自动操作；300s 时 payment-api-3 磁盘写满、保全因空间不足失败；620s 时 payment-api-2 报同类错误。另有一个维护冻结中的冷路径作业实例，按服务族重启会波及；以及一个重启无损失的缓存实例作对照。",
+  "duration_s": 1500,
+  "policy": {
+    "name": "guard-default",
+    "preserve_margin_gb": 0.3,
+    "preserve_takes_s": 20.0,
+    "restart_takes_s": 45.0,
+    "contain_takes_s": 5.0,
+    "max_auto_restarts": 3,
+    "manual_takes_s": 420.0
+  },
+  "pauses": [
+    {
+      "start": 120.0,
+      "end": 360.0,
+      "by": "on-call"
+    }
+  ],
+  "classes": {
+    "boot_fail": {
+      "label": "实例反复启动失败",
+      "metric": "boot_failures",
+      "op": ">=",
+      "threshold": 3,
+      "base_value": 9,
+      "family": "instance_down",
+      "restart_clears": true,
+      "restart_wipes": true,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "down",
+      "note": "重启能清掉启动参数问题，但会清掉唯一一份启动日志。"
+    },
+    "disk_full": {
+      "label": "磁盘写满",
+      "metric": "disk_used_pct",
+      "op": ">=",
+      "threshold": 95,
+      "base_value": 8,
+      "family": "storage",
+      "restart_clears": false,
+      "restart_wipes": true,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "degraded",
+      "note": "写满会阻止保全落盘；重启清不掉根因，但会清掉本地日志。"
+    },
+    "oom": {
+      "label": "工作进程被 OOM 杀死",
+      "metric": "oom_kills",
+      "op": ">=",
+      "threshold": 1,
+      "base_value": 7,
+      "family": "instance_down",
+      "restart_clears": true,
+      "restart_wipes": false,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "degraded",
+      "note": "内存转储是可读现场，重启前应保全。"
+    },
+    "net_partition": {
+      "label": "网络分区（跨机房）",
+      "metric": "dns_fail_pct",
+      "op": ">=",
+      "threshold": 60,
+      "base_value": 6,
+      "restart_clears": false,
+      "restart_wipes": false,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "degraded",
+      "note": "隔离是唯一的止血手段；重启会让跨区实例同时回来，放大冲击。"
+    },
+    "cert_expiry": {
+      "label": "证书即将过期",
+      "metric": "cert_days_left",
+      "op": "<=",
+      "threshold": 3,
+      "base_value": 5,
+      "restart_clears": false,
+      "restart_wipes": false,
+      "preserve_ok": false,
+      "impacts": false,
+      "note": "3 天内到期，不需要现在动，登记人工换证即可。"
+    },
+    "resolver_hang": {
+      "label": "缓存实例解析器卡死",
+      "metric": "dns_fail_pct",
+      "op": ">=",
+      "threshold": 50,
+      "base_value": 6,
+      "restart_clears": true,
+      "restart_wipes": false,
+      "preserve_ok": false,
+      "impacts": true,
+      "fault_state": "degraded",
+      "note": "进程级卡死，重启可自愈，且不销毁任何现场，立刻重启是对的。"
+    }
+  },
+  "rules": {
+    "boot_fail": {
+      "playbook": "preserve_then_restart",
+      "require_copy_before_restart": true,
+      "escalate_on_recurrence": true,
+      "copy_must_survive_restart": true
+    },
+    "oom": {
+      "playbook": "preserve_then_restart",
+      "require_copy_before_restart": true,
+      "escalate_on_recurrence": true
+    },
+    "disk_full": {
+      "playbook": "preserve_then_escalate",
+      "require_copy_before_restart": true,
+      "escalate_on_recurrence": true
+    },
+    "net_partition": {
+      "playbook": "contain_then_escalate",
+      "escalate_on_recurrence": false
+    },
+    "cert_expiry": {
+      "playbook": "register"
+    },
+    "resolver_hang": {
+      "playbook": "restart_now"
+    }
+  },
+  "instances": [
+    {
+      "name": "payment-api-1",
+      "dc": "dc-a",
+      "service": "payment-api",
+      "criticality": 5,
+      "vol_gb": 80.0,
+      "disk_used_pct": 62.0,
+      "separate_fs": true,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 62.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "access.log": 1200,
+        "pod.log": 800
+      }
+    },
+    {
+      "name": "payment-api-2",
+      "dc": "dc-b",
+      "service": "payment-api",
+      "criticality": 5,
+      "vol_gb": 80.0,
+      "disk_used_pct": 71.0,
+      "evidence_share": true,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 71.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "access.log": 900,
+        "pod.log": 600
+      }
+    },
+    {
+      "name": "payment-api-3",
+      "dc": "dc-b",
+      "service": "payment-api",
+      "criticality": 5,
+      "vol_gb": 40.0,
+      "disk_used_pct": 96.0,
+      "separate_fs": false,
+      "evidence_share": false,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 96.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "access.log": 400,
+        "pod.log": 300
+      }
+    },
+    {
+      "name": "ledger-db-1",
+      "dc": "dc-a",
+      "service": "ledger",
+      "kind": "database",
+      "criticality": 6,
+      "vol_gb": 200.0,
+      "disk_used_pct": 55.0,
+      "separate_fs": true,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 55.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "wal.log": 5000
+      }
+    },
+    {
+      "name": "ledger-archive-1",
+      "dc": "dc-a",
+      "service": "ledger",
+      "kind": "jobs",
+      "criticality": 2,
+      "vol_gb": 100.0,
+      "disk_used_pct": 33.0,
+      "maintenance": true,
+      "maintenance_job": "archive-compaction",
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 33.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "archive.log": 700
+      }
+    },
+    {
+      "name": "cache-1",
+      "dc": "dc-c",
+      "service": "cache",
+      "criticality": 3,
+      "vol_gb": 60.0,
+      "disk_used_pct": 20.0,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 20.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {}
+    },
+    {
+      "name": "api-gw-1",
+      "dc": "dc-a",
+      "service": "api-gw",
+      "criticality": 2,
+      "vol_gb": 70.0,
+      "disk_used_pct": 30.0,
+      "separate_fs": false,
+      "evidence_share": false,
+      "metrics": {
+        "boot_failures": 0,
+        "oom_kills": 0,
+        "disk_used_pct": 30.0,
+        "dns_fail_pct": 0,
+        "cert_days_left": 30
+      },
+      "files": {
+        "gw.log": 500
+      }
+    }
+  ],
+  "incidents": [
+    {
+      "id": "A-boot",
+      "at": 40.0,
+      "detect_after": 10.0,
+      "cls": "boot_fail",
+      "instance": "payment-api-1",
+      "pre_signal": {
+        "boot_failures": 4
+      }
+    },
+    {
+      "id": "A-disk",
+      "at": 300.0,
+      "detect_after": 15.0,
+      "cls": "disk_full",
+      "instance": "payment-api-3",
+      "pre_signal": {
+        "disk_used_pct": 98.5
+      }
+    },
+    {
+      "id": "A-recur",
+      "at": 620.0,
+      "detect_after": 10.0,
+      "cls": "boot_fail",
+      "instance": "payment-api-2",
+      "pre_signal": {
+        "boot_failures": 3
+      }
+    },
+    {
+      "id": "A-partition",
+      "at": 780.0,
+      "detect_after": 8.0,
+      "cls": "net_partition",
+      "instance": "ledger-db-1",
+      "pre_signal": {
+        "dns_fail_pct": 82
+      }
+    },
+    {
+      "id": "A-cert",
+      "at": 900.0,
+      "detect_after": 60.0,
+      "cls": "cert_expiry",
+      "instance": "payment-api-1",
+      "pre_signal": {
+        "cert_days_left": 2
+      }
+    },
+    {
+      "id": "A-gw",
+      "at": 1000.0,
+      "detect_after": 8.0,
+      "cls": "boot_fail",
+      "instance": "api-gw-1",
+      "pre_signal": {
+        "boot_failures": 3
+      }
+    },
+    {
+      "id": "A-cache",
+      "at": 1080.0,
+      "detect_after": 5.0,
+      "cls": "resolver_hang",
+      "instance": "cache-1",
+      "pre_signal": {
+        "dns_fail_pct": 64
+      }
+    }
+  ]
+}

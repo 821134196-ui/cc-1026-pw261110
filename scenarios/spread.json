@@ -1,0 +1,156 @@
+{
+  "name": "spread",
+  "description": "search 集群在两个机房各有两个实例。dc-a 一个实例启动失败并已按单机重启恢复；随后 dc-b 的另一个实例在暂停窗口内报出同类错误，值守需判断这是单机问题还是镜像问题。",
+  "duration_s": 1200,
+  "policy": {},
+  "pauses": [
+    {
+      "start": 500.0,
+      "end": 700.0,
+      "by": "on-call"
+    }
+  ],
+  "classes": {
+    "boot_fail": {
+      "label": "实例反复启动失败",
+      "metric": "boot_failures",
+      "op": ">=",
+      "threshold": 3,
+      "base_value": 8,
+      "family": "instance_down",
+      "restart_clears": true,
+      "restart_wipes": true,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "down",
+      "note": "单机启动参数问题重启可恢复；但重启会清掉本轮启动日志，且同服务出现第二例时多半是镜像问题。"
+    },
+    "dns": {
+      "label": "解析失败率升高",
+      "metric": "dns_fail_pct",
+      "op": ">=",
+      "threshold": 40,
+      "base_value": 5,
+      "restart_clears": true,
+      "restart_wipes": false,
+      "preserve_ok": true,
+      "impacts": true,
+      "fault_state": "degraded",
+      "note": "本地 resolver 卡死，重启可自愈。"
+    }
+  },
+  "rules": {
+    "boot_fail": {
+      "playbook": "preserve_then_restart",
+      "require_copy_before_restart": true,
+      "escalate_on_recurrence": true
+    },
+    "dns": {
+      "playbook": "preserve_then_restart",
+      "require_copy_before_restart": true,
+      "escalate_on_recurrence": false
+    }
+  },
+  "instances": [
+    {
+      "name": "search-a1",
+      "dc": "dc-a",
+      "service": "search",
+      "criticality": 4,
+      "vol_gb": 60.0,
+      "disk_used_pct": 50.0,
+      "separate_fs": true,
+      "metrics": {
+        "boot_failures": 0,
+        "dns_fail_pct": 0
+      },
+      "files": {
+        "search.log": 1000,
+        "heap.hprof": 200
+      }
+    },
+    {
+      "name": "search-a2",
+      "dc": "dc-a",
+      "service": "search",
+      "criticality": 4,
+      "vol_gb": 60.0,
+      "disk_used_pct": 45.0,
+      "metrics": {
+        "boot_failures": 0,
+        "dns_fail_pct": 0
+      },
+      "files": {
+        "search.log": 1000
+      }
+    },
+    {
+      "name": "search-b1",
+      "dc": "dc-b",
+      "service": "search",
+      "criticality": 4,
+      "vol_gb": 60.0,
+      "disk_used_pct": 66.0,
+      "evidence_share": true,
+      "metrics": {
+        "boot_failures": 0,
+        "dns_fail_pct": 0
+      },
+      "files": {
+        "search.log": 800,
+        "heap.hprof": 150
+      }
+    },
+    {
+      "name": "search-b2",
+      "dc": "dc-b",
+      "service": "search",
+      "criticality": 4,
+      "vol_gb": 60.0,
+      "disk_used_pct": 40.0,
+      "metrics": {
+        "boot_failures": 0,
+        "dns_fail_pct": 0
+      },
+      "files": {
+        "search.log": 800
+      }
+    }
+  ],
+  "incidents": [
+    {
+      "id": "B-a1",
+      "at": 80.0,
+      "detect_after": 8.0,
+      "cls": "boot_fail",
+      "instance": "search-a1",
+      "pre_signal": {
+        "boot_failures": 3
+      }
+    },
+    {
+      "id": "B-b1",
+      "at": 490.0,
+      "detect_after": 20.0,
+      "cls": "boot_fail",
+      "instance": "search-b1",
+      "pre_signal": {
+        "boot_failures": 3
+      },
+      "recurrence": {
+        "of": "B-a1",
+        "scope": "service"
+      }
+    },
+    {
+      "id": "B-a2",
+      "at": 860.0,
+      "detect_after": 10.0,
+      "cls": "dns",
+      "instance": "search-a2",
+      "pre_signal": {
+        "dns_fail_pct": 61
+      }
+    }
+  ]
+}
